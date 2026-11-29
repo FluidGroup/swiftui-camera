@@ -46,9 +46,9 @@ final class SimulatedEngine: CameraBackend, CameraHardwareClient {
       case .start(let request): hardware.request(self, request)
       case .stop: hardware.withdraw(self)
       case .reconcile: reconcile(full: false)
-      case .capturePhoto(let request, let reservation):
+      case .capturePhoto(let request):
         capture(request)
-        reservation.didSubmitCapture()
+        request.reservation.didSubmitCapture()
         hardware.reconcile()
       }
     }
@@ -167,10 +167,8 @@ final class SimulatedEngine: CameraBackend, CameraHardwareClient {
   }
 
   private func capture(_ request: PhotoRequest) {
-    guard let camera, let connected else {
-      Task { @MainActor [camera] in
-        camera?.captureCouldNotStart(trackedID: request.trackedID, message: "The camera is not running.", snapshot: request.snapshot)
-      }
+    guard let connected else {
+      request.couldNotStart("The camera is not running.")
       return
     }
     photosInFlight += 1
@@ -180,7 +178,7 @@ final class SimulatedEngine: CameraBackend, CameraHardwareClient {
     let photo = connected.device.photo
     let shot = request.shot.resolved(flashModes: photo.output.flashModes, offered: photo.resolutions, ceiling: photo.output.maxDimensions)
     let snapshot = request.snapshot
-    Task { @CaptureActor [weak self, events] in
+    Task { @CaptureActor [weak self, events, camera = request.camera] in
       try? await Task.sleep(for: .milliseconds(80))
       await camera.photoWillCapture()
       events.yield(.readiness(.busy(.processing)))

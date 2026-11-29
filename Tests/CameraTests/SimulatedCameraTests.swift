@@ -70,6 +70,30 @@ struct SimulatedCameraTests {
     if case .available(.running) = camera.status { true } else { false }
   }
 
+  @Test func dismissingTheCameraBeforeSubmissionStillDeliversTheAcceptedPhoto() async throws {
+    var session: (Screen, CameraModel, CameraProxy)? = makeCamera()
+    let screen = try #require(session?.0)
+    let run = Task { [weak model = session?.1] in await model?.run() }
+    defer { run.cancel() }
+    try await waitUntil("ready") { session?.2.shutter.isEnabled == true }
+
+    // Hold submission on its dispatch queue while the main actor accepts the press and dismisses the screen.
+    let queue = CaptureActor.shared.queue
+    do {
+      queue.suspend()
+      defer { queue.resume() }
+      session?.2.activateShutter()
+      #expect(session?.2.shutter.photosInFlight == 1)
+      run.cancel()
+      await run.value
+      session = nil
+    }
+
+    try await waitUntil("photo delivery") { !screen.photos.isEmpty || !screen.failures.isEmpty }
+    #expect(screen.photos.count == 1)
+    #expect(screen.failures.isEmpty)
+  }
+
   @Test func runsDiscoversAndReflectsIntents() async throws {
     let (screen, model, camera) = makeCamera(photo: .appleProRAW(fallback: .heif), lenses: .physical(includingCrops: true))
     guard case .available(.stopped) = camera.status else {

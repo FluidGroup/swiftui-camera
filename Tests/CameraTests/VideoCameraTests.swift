@@ -6,6 +6,33 @@ import Testing
 
 @MainActor
 struct VideoCameraTests {
+  @Test func stoppingSynchronouslyDuringTouchDownReleasesTheCamera() async throws {
+    let hardware = CameraHardware()
+    let video = VideoCameraProxy()
+    video.update(.init(deliver: { _ in }))
+    let run = Task {
+      await video.run(source: .simulated(.init()), simulationHardware: hardware, microphoneEnabled: false)
+    }
+    defer { run.cancel() }
+    try await wait { video.status == .available(.running) }
+
+    withObservationTracking {
+      _ = video.recordingState
+    } onChange: {
+      MainActor.assumeIsolated { video.stopRecording() }
+    }
+    video.startRecording()
+    #expect(video.recordingState == .finishing)
+    try await wait { video.recordingState == .idle }
+
+    let next = VideoCameraProxy()
+    let nextRun = Task {
+      await next.run(source: .simulated(.init()), simulationHardware: hardware, microphoneEnabled: false)
+    }
+    defer { nextRun.cancel() }
+    try await wait { next.status == .available(.running) }
+  }
+
   @Test func dismissalDuringTouchDownReleasesTheCamera() async throws {
     let hardware = CameraHardware()
     let video = VideoCameraProxy()
@@ -88,12 +115,20 @@ struct VideoCameraTests {
     #expect(try await asset.load(.duration).seconds >= 0.5)
   }
 
-  @Test func consecutiveTouchesDeliverSeparatePlayableMovies() async throws {
+  @Test func consecutiveTouchesAndHandoffCanFinishWhileSavingTheFirstMovie() async throws {
     let hardware = CameraHardware()
     let video = VideoCameraProxy()
     var movies: [Video] = []
+    let (saving, finishSaving) = AsyncStream<Void>.makeStream()
+    defer { finishSaving.finish() }
     video.update(.init(
-      deliver: { movies.append($0) },
+      deliver: { movie in
+        movies.append(movie)
+        if movies.count == 1 {
+          var save = saving.makeAsyncIterator()
+          _ = await save.next()
+        }
+      },
       failure: { Issue.record("Recording failed: \($0)") }
     ))
     let run = Task {
@@ -103,15 +138,30 @@ struct VideoCameraTests {
     defer { run.cancel() }
     try await wait { video.status == .available(.running) }
 
-    for _ in 0..<2 {
+    for clip in 1...2 {
       video.begin(.touch)
+      guard case .recording = video.recordingState else {
+        Issue.record("Touch \(clip) did not start a recording")
+        return
+      }
       try await Task.sleep(for: .milliseconds(500))
       video.end(.touch)
       video.end(.touch)
       try await wait { video.recordingState == .idle }
+      if clip == 1 { try await wait { movies.count == 1 } }
     }
 
-    #expect(movies.count == 2)
+    let next = VideoCameraProxy()
+    let nextRun = Task {
+      await next.run(source: .simulated(.init()), simulationHardware: hardware, microphoneEnabled: false)
+    }
+    defer { nextRun.cancel() }
+    try await wait {
+      next.status == .available(.running) && video.status == .available(.interrupted(.inUseByAnotherCamera))
+    }
+    #expect(movies.count == 1)
+    finishSaving.finish()
+    try await wait { movies.count == 2 }
     #expect(Set(movies.map(\.file.url)).count == 2)
     for movie in movies {
       let asset = AVURLAsset(url: movie.file.url)
@@ -119,6 +169,25 @@ struct VideoCameraTests {
       #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
     }
   }
+
+  #if targetEnvironment(simulator)
+  @Test(.enabled(if: AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) == nil))
+  @CaptureActor
+  func missingVideoDeviceReportsNoCamera() async {
+    let (events, sink) = AsyncStream<VideoEvent>.makeStream()
+    let (_, commands) = AsyncStream<VideoCommand>.makeStream()
+    let engine = VideoEngine(
+      hardware: CameraHardware(), simulated: false, includesAudio: false,
+      frames: PreviewFrames(), events: sink, commands: commands, audioDidEnd: {})
+    #expect(!engine.startHardware())
+    sink.finish()
+    var status: CameraStatus?
+    for await event in events {
+      if case .status(let value) = event { status = value }
+    }
+    #expect(status == .unavailable(.noCamera))
+  }
+  #endif
 
   private func wait(_ condition: () -> Bool) async throws {
     let timeout = ContinuousClock.now + .seconds(8)

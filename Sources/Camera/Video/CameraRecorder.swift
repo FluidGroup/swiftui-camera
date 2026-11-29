@@ -38,7 +38,7 @@ public enum VideoRecordingProfile: Sendable {
 
 /// Failures the camera reports while connecting its devices or recording.
 private enum CameraRecorderError: LocalizedError, Sendable {
-  case cameraUnavailable
+  case cameraNotReady
   case cannotAddInput
   case cannotAddOutput
   /// The asset writer rejected the HEVC settings for this camera format.
@@ -48,8 +48,8 @@ private enum CameraRecorderError: LocalizedError, Sendable {
 
   var errorDescription: String? {
     switch self {
-    case .cameraUnavailable:
-      return String(localized: "No camera is available for recording.")
+    case .cameraNotReady:
+      return String(localized: "The camera is not ready to record.")
     case .cannotAddInput:
       return String(localized: "The camera could not be connected.")
     case .cannotAddOutput:
@@ -114,7 +114,7 @@ final class CameraRecorder {
       videoDevice = AVCaptureDevice.default(for: .video)
     #endif
     guard let videoDevice else {
-      throw CameraRecorderError.cameraUnavailable
+      throw ConfigurationError.noCamera
     }
 
     let relay = SampleBufferRelay(recorder: self)
@@ -159,7 +159,7 @@ final class CameraRecorder {
       }
     } else {
       session.startRunning()
-      guard session.isRunning else { throw CameraRecorderError.cameraUnavailable }
+      guard session.isRunning else { throw CameraRecorderError.cameraNotReady }
     }
   }
 
@@ -219,7 +219,7 @@ final class CameraRecorder {
   /// The first accepted video sample starts the movie timeline.
   func startRecording(pressedAt: ContinuousClock.Instant) throws {
     guard let profile, activeRecording == nil else {
-      throw CameraRecorderError.cameraUnavailable
+      throw CameraRecorderError.cameraNotReady
     }
 
     let settings = recordingSettings

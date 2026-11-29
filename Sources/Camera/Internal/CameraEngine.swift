@@ -53,9 +53,9 @@ final class CameraEngine: CameraBackend, CameraHardwareClient {
       case .reconcile:
         await settleCapturesBeforeLensSwitch()
         reconcile(full: false)
-      case .capturePhoto(let request, let reservation):
+      case .capturePhoto(let request):
         capture(request)
-        reservation.didSubmitCapture()
+        request.reservation.didSubmitCapture()
         CameraHardware.shared.reconcile()
       }
     }
@@ -278,16 +278,16 @@ final class CameraEngine: CameraBackend, CameraHardwareClient {
   }
 
   private func capture(_ request: PhotoRequest) {
-    guard let rig, let connection = rig.connection, let camera else {
-      couldNotStart(request, "The camera has not finished starting.")
+    guard let rig, let connection = rig.connection else {
+      request.couldNotStart("The camera has not finished starting.")
       return
     }
     guard rig.session.isRunning else {
-      couldNotStart(request, "The capture session is not running.")
+      request.couldNotStart("The capture session is not running.")
       return
     }
     guard let videoConnection = rig.photoOutput.connection(with: .video) else {
-      couldNotStart(request, "The photo output has no video connection.")
+      request.couldNotStart("The photo output has no video connection.")
       return
     }
     // A lens swap queued ahead of this press may have landed on another camera, so the output
@@ -297,7 +297,7 @@ final class CameraEngine: CameraBackend, CameraHardwareClient {
     let settings = AVCapturePhotoSettings(from: request.settings)
     #if os(iOS)
     if settings.rawPhotoPixelFormatType != 0, !rig.photoOutput.availableRawPhotoPixelFormatTypes.contains(settings.rawPhotoPixelFormatType) {
-      couldNotStart(request, "The selected camera does not deliver Apple ProRAW.")
+      request.couldNotStart("The selected camera does not deliver Apple ProRAW.")
       return
     }
     #endif
@@ -317,18 +317,12 @@ final class CameraEngine: CameraBackend, CameraHardwareClient {
       videoConnection.isVideoMirrored = shot.isMirrored
     }
 
-    let delegate = PhotoCaptureDelegate(shot: shot, snapshot: request.snapshot, uniqueID: settings.uniqueID, camera: camera) { [weak self] uniqueID, progress in
+    let delegate = PhotoCaptureDelegate(shot: shot, snapshot: request.snapshot, uniqueID: settings.uniqueID, camera: request.camera) { [weak self] uniqueID, progress in
       Task { @CaptureActor in self?.captureDidProgress(uniqueID, progress) }
     }
     inFlight[settings.uniqueID] = delegate
     awaitingCapture.insert(settings.uniqueID)
     rig.photoOutput.capturePhoto(with: settings, delegate: delegate)
-  }
-
-  private func couldNotStart(_ request: PhotoRequest, _ message: String) {
-    Task { @MainActor [camera] in
-      camera?.captureCouldNotStart(trackedID: request.trackedID, message: message, snapshot: request.snapshot)
-    }
   }
 
   private func captureDidProgress(_ uniqueID: Int64, _ progress: CaptureProgress) {

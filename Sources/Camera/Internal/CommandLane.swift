@@ -38,7 +38,7 @@ enum LaneCommand: Sendable {
   case start(CameraRequest)
   case stop
   case reconcile
-  case capturePhoto(PhotoRequest, CameraRequest)
+  case capturePhoto(PhotoRequest)
 }
 
 struct PhotoShot: Sendable, Hashable {
@@ -56,11 +56,22 @@ struct PhotoShot: Sendable, Hashable {
 /// after `startTrackingCaptureRequest(using:)` returns, and the session queue only reads it, to
 /// clone the settings it hands the photo output.
 final class PhotoRequest: @unchecked Sendable {
+  // Retain the recipient from acceptance until the backend takes over delivery.
+  let camera: CameraModel
+  let reservation: CameraRequest
   let settings: AVCapturePhotoSettings
   let shot: PhotoShot
   let snapshot: CameraFailure.Snapshot
 
-  init(settings: AVCapturePhotoSettings, shot: PhotoShot, snapshot: CameraFailure.Snapshot) {
+  init(
+    camera: CameraModel,
+    reservation: CameraRequest,
+    settings: AVCapturePhotoSettings,
+    shot: PhotoShot,
+    snapshot: CameraFailure.Snapshot
+  ) {
+    self.camera = camera
+    self.reservation = reservation
     self.settings = settings
     self.shot = shot
     self.snapshot = snapshot
@@ -68,6 +79,12 @@ final class PhotoRequest: @unchecked Sendable {
 
   var trackedID: Int64 {
     settings.uniqueID
+  }
+
+  func couldNotStart(_ message: String) {
+    Task { @MainActor in
+      camera.captureCouldNotStart(trackedID: trackedID, message: message, snapshot: snapshot)
+    }
   }
 }
 

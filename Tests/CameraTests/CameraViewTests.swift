@@ -103,10 +103,14 @@ struct CameraViewTests {
   }
 
   private func show(_ view: some View) -> NSWindow {
+    show(NSHostingView(rootView: view))
+  }
+
+  private func show(_ host: NSView) -> NSWindow {
     let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 240, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
     // ARC owns the window; `close()` must not release it a second time.
     window.isReleasedWhenClosed = false
-    window.contentView = NSHostingView(rootView: view)
+    window.contentView = host
     window.orderFrontRegardless()
     return window
   }
@@ -153,6 +157,54 @@ struct CameraViewTests {
     screen.camera?.activateShutter()
     try await waitUntil { !screen.photos.isEmpty }
     #expect(screen.photos.count == 1)
+  }
+
+  @Test func changingAWaitingVideosMicrophoneKeepsTheNewerPhotoCameraRunning() async throws {
+    let screen = Screen()
+    var video: VideoCameraProxy?
+    var renderedMicrophone = false
+
+    func stack(microphone: Bool, showsPhoto: Bool) -> some View {
+      VStack {
+        VideoCamera(microphoneEnabled: microphone) { proxy in
+          let _ = (video = proxy, renderedMicrophone = microphone)
+          Color.clear
+        }
+        if showsPhoto {
+          Camera { proxy in
+            let _ = (screen.camera = proxy)
+            Color.clear
+          }
+          .onPhotoCapture { screen.photos.append($0) }
+        }
+      }
+      .cameraSource(.simulated(.init(processingDelay: .milliseconds(30))))
+    }
+
+    let host = NSHostingView(rootView: stack(microphone: false, showsPhoto: false))
+    let window = show(host)
+    defer { window.close() }
+    try await waitUntil { video?.status == .available(.running) }
+    try #require(video?.status == .available(.running))
+    host.rootView = stack(microphone: false, showsPhoto: true)
+    let waiting = CameraStatus.available(.interrupted(.inUseByAnotherCamera))
+    try await waitUntil { video?.status == waiting && screen.camera?.shutter.isEnabled == true }
+    try #require(video?.status == waiting)
+
+    host.rootView = stack(microphone: true, showsPhoto: true)
+    try await waitUntil { renderedMicrophone }
+    try #require(renderedMicrophone)
+    for count in 1...2 {
+      try await waitUntil { screen.camera?.shutter.isEnabled == true }
+      screen.camera?.activateShutter()
+      try await waitUntil { screen.photos.count == count || video?.status == .available(.running) }
+      try #require(screen.photos.count == count)
+    }
+    #expect(video?.status == waiting)
+
+    host.rootView = stack(microphone: true, showsPhoto: false)
+    try await waitUntil { video?.status == .available(.running) }
+    #expect(video?.status == .available(.running))
   }
 
   @Test func aPreviewFilterRunsOnTheFramesThePreviewShows() async throws {

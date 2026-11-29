@@ -1,15 +1,36 @@
 import Synchronization
 
-/// Created when the view appears, before authorization can suspend. The capture
-/// queue can see cancellation even while it is draining another client's writer.
+/// Reconfiguring a visible camera keeps its place. Leaving and returning starts a new appearance.
+@MainActor
+final class CameraAppearance {
+
+  private var beganAt: ContinuousClock.Instant?
+
+  func makeRequest() -> CameraRequest {
+    let time = beganAt ?? .now
+    beganAt = time
+    return CameraRequest(appearedAt: time)
+  }
+
+  func end() {
+    beganAt = nil
+  }
+
+}
+
+/// Each run can be cancelled independently while the capture queue drains another client's writer.
 final class CameraRequest: Sendable {
-  let time = ContinuousClock.now
+  let appearedAt: ContinuousClock.Instant
   private struct State {
     var isCancelled = false
     var accepting = false
     var queued = 0
   }
   private let state = Mutex(State())
+
+  init(appearedAt: ContinuousClock.Instant = .now) {
+    self.appearedAt = appearedAt
+  }
 
   var isCancelled: Bool { state.withLock { $0.isCancelled } }
   func cancel() { state.withLock { $0.isCancelled = true } }
@@ -59,7 +80,7 @@ final class CameraHardware {
   func request(_ client: any CameraHardwareClient, _ request: CameraRequest = CameraRequest()) {
     guard !request.isCancelled, !requests.contains(where: { $0.client === client }) else { return }
     requests.append((client, request))
-    requests.sort { $0.request.time < $1.request.time }
+    requests.sort { $0.request.appearedAt < $1.request.appearedAt }
     reconcile()
     if owner?.request !== request, requests.contains(where: { $0.request === request }) {
       client.waitingForHardware()

@@ -302,9 +302,9 @@ final class CameraModel {
     handlers.failureAction?(failure)
   }
 
-  func run() async {
+  func run(request newRequest: CameraRequest = CameraRequest()) async {
     if case .unavailable = status { return }
-    let request = hardwareRequest ?? CameraRequest()
+    let request = hardwareRequest ?? newRequest
     hardwareRequest = request
     activeRuns += 1
     defer {
@@ -498,10 +498,16 @@ extension CameraModel {
     let tracked = shot.forTracking(lensSwitchPending: lens?.id != connected.lensID)
     let photoSettings = PhotoSettingsBuilder.settings(for: tracked, options: configuration.photo, output: connected.photo.output)
     handlers.customizeSettings?(photoSettings)
-    let request = PhotoRequest(settings: photoSettings, shot: shot, snapshot: snapshot)
+    let request = PhotoRequest(
+      camera: self,
+      reservation: hardwareRequest,
+      settings: photoSettings,
+      shot: shot,
+      snapshot: snapshot
+    )
     readinessTracker.startTracking(request)
     photosInFlight += 1
-    lane.send(.capturePhoto(request, hardwareRequest))
+    lane.send(.capturePhoto(request))
   }
 
   private var snapshot: CameraFailure.Snapshot {

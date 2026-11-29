@@ -19,6 +19,7 @@ public enum RecordingState: Equatable, Sendable {
 /// HEVC movie, preferring Apple Log on supported iPhones.
 public struct VideoCamera<Content: View>: View {
   @Environment(\.cameraSource) private var source
+  @State private var appearance = CameraAppearance()
   private let microphoneEnabled: Bool
   private let minimumDuration: TimeInterval
   private let content: (VideoCameraProxy) -> Content
@@ -35,6 +36,8 @@ public struct VideoCamera<Content: View>: View {
     self.content = content
   }
 
+  /// A session delivers movies in capture order. Recording and camera handoff can continue
+  /// while the handler saves a previous movie.
   public func onVideoCapture(perform action: @escaping @MainActor (Video) async -> Void) -> Self {
     var copy = self
     copy.deliver = action
@@ -57,10 +60,12 @@ public struct VideoCamera<Content: View>: View {
 
   public var body: some View {
     VideoSession(
-      source: source, microphoneEnabled: microphoneEnabled, minimumDuration: minimumDuration,
+      appearance: appearance, source: source,
+      microphoneEnabled: microphoneEnabled, minimumDuration: minimumDuration,
       deliver: deliver, failure: failure, audioDidEnd: audioDidEnd, content: content
     )
     .id(source)
+    .onDisappear { appearance.end() }
   }
 }
 
@@ -74,6 +79,7 @@ struct VideoOptions: Sendable {
 }
 
 private struct VideoSession<Content: View>: View {
+  let appearance: CameraAppearance
   let source: CameraSource
   let microphoneEnabled: Bool
   let minimumDuration: TimeInterval
@@ -92,7 +98,8 @@ private struct VideoSession<Content: View>: View {
         failure: failure, audioDidEnd: audioDidEnd))
     return ZStack { content(camera) }
       .task(id: enabled) {
-        await camera.run(source: source, microphoneEnabled: enabled)
+        guard !Task.isCancelled else { return }
+        await camera.run(source: source, microphoneEnabled: enabled, request: appearance.makeRequest())
       }
       .onChange(of: microphoneEnabled, initial: true) { updateMicrophone() }
       .onChange(of: camera.recordingState) { updateMicrophone() }
@@ -124,7 +131,7 @@ public final class VideoCameraProxy {
   let frames = PreviewFrames()
 
   enum Press { case control, touch, hardware }
-  private var press: Press?
+  @ObservationIgnored private var press: Press?
   private var commands: AsyncStream<VideoCommand>.Continuation?
   private var currentRun: UUID?
   private var request: CameraRequest?
@@ -142,36 +149,46 @@ public final class VideoCameraProxy {
   func begin(_ source: Press) {
     let pressedAt = ContinuousClock.now
     let options = options.withLock { $0 }
-    guard options.deliver != nil, status == .available(.running), recordingState == .idle,
+    guard
+      options.deliver != nil,
+      status == .available(.running),
+      recordingState == .idle,
+      press == nil,
       let commands,
       request?.reserveCapture() == true
     else {
       return
     }
     press = source
-    recordingState = .recording(startedAt: .now)
+    // Observation calls back before the setter commits. A synchronous release must follow begin
+    // on the command stream and still be reflected when this call returns.
     commands.yield(.begin(minimumDuration: options.minimumDuration, pressedAt: pressedAt))
+    recordingState = .recording(startedAt: .now)
+    if press == nil {
+      recordingState = .finishing
+    }
   }
 
   func end(_ source: Press) {
     guard press == source else { return }
     press = nil
-    recordingState = .finishing
     commands?.yield(.end)
+    recordingState = .finishing
   }
 
   func run(
-    source: CameraSource, simulationHardware: CameraHardware = .simulated,
-    microphoneEnabled requested: Bool
+    source: CameraSource,
+    simulationHardware: CameraHardware = .simulated,
+    microphoneEnabled requested: Bool,
+    request: CameraRequest = CameraRequest()
   ) async {
-    let request = CameraRequest()
     self.request = request
     let id = UUID()
     currentRun = id
+    press = nil
     status = .available(.starting)
     recordingState = .idle
     microphoneEnabled = false
-    press = nil
     preview = nil
     let simulated = !BackendKind.select(source).needsAuthorization
     var includesAudio = false
@@ -201,14 +218,21 @@ public final class VideoCameraProxy {
     }
     // Delivery survives view cancellation. A replaced run still delivers its
     // final clip, but cannot publish state into the new configuration.
-    let delivery = Task {
+    let updates = Task {
+      var delivery: Task<Void, Never>?
       for await event in events {
         switch event {
         case .finished(let video):
-          if let video, let deliver = options.withLock({ $0.deliver }) { await deliver(video) }
           if currentRun == id {
-            recordingState = .idle
             press = nil
+            recordingState = .idle
+          }
+          if let video, let deliver = options.withLock({ $0.deliver }) {
+            // Deliver in capture order while the camera continues to consume events.
+            delivery = Task { [previous = delivery] in
+              await previous?.value
+              await deliver(video)
+            }
           }
         case .failure(let message):
           let failure = options.withLock { $0.failure }
@@ -222,15 +246,16 @@ public final class VideoCameraProxy {
           preview = source
           status = .available(.running)
         case .finishing where currentRun == id:
-          recordingState = .finishing
           press = nil
+          recordingState = .finishing
         default: break
         }
       }
+      await delivery?.value
     }
     await withTaskCancellationHandler {
       await engine.value
-      await delivery.value
+      await updates.value
     } onCancel: {
       request.cancel()
       // Reject new presses immediately. Close on the producer's actor so a

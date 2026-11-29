@@ -115,7 +115,9 @@ final class VideoEngine: CameraHardwareClient {
     } catch {
       self.recorder = recorder
       stopHardware(waiting: false)
-      events.yield(.status(.unavailable(.configurationFailed(error.localizedDescription))))
+      let reason = (error as? ConfigurationError)?.unavailableReason
+        ?? .configurationFailed(error.localizedDescription)
+      events.yield(.status(.unavailable(reason)))
       return false
     }
   }

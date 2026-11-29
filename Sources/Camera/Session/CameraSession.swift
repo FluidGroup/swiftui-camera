@@ -9,6 +9,7 @@ struct CameraSession<Content: View>: View {
   let failureAction: (@MainActor (CameraFailure) -> Void)?
   let content: (CameraProxy) -> Content
   @SessionModel private var model: CameraModel
+  @State private var appearance = CameraAppearance()
 
   init(
     settings: Binding<CameraSettings>,
@@ -36,7 +37,11 @@ struct CameraSession<Content: View>: View {
     return ZStack {
       content(CameraProxy(model: model, settings: $settings))
     }
-    .task(id: ObjectIdentifier(model)) { await model.run() }
+    .task(id: ObjectIdentifier(model)) {
+      guard !Task.isCancelled else { return }
+      await model.run(request: appearance.makeRequest())
+    }
+    .onDisappear { appearance.end() }
     .onChange(of: allowsCapture, initial: true) { model.allowsCapture = allowsCapture }
     .onChange(of: settings) { model.sync() }
     .onChange(of: session) {
