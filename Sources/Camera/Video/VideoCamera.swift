@@ -136,6 +136,8 @@ public final class VideoCameraProxy {
   private var currentRun: UUID?
   private var request: CameraRequest?
   private let options = Mutex(VideoOptions())
+  /// Outlives a run, so a clip finished before a microphone change is delivered first.
+  @ObservationIgnored private var delivery: Task<Void, Never>?
 
   func update(_ options: VideoOptions) {
     self.options.withLock { $0 = options }
@@ -219,7 +221,6 @@ public final class VideoCameraProxy {
     // Delivery survives view cancellation. A replaced run still delivers its
     // final clip, but cannot publish state into the new configuration.
     let updates = Task {
-      var delivery: Task<Void, Never>?
       for await event in events {
         switch event {
         case .finished(let video):

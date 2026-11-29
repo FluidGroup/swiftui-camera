@@ -115,6 +115,55 @@ struct VideoCameraTests {
     #expect(try await asset.load(.duration).seconds >= 0.5)
   }
 
+  @Test func aClipFromANewConfigurationWaitsForTheEarlierClipToBeDelivered() async throws {
+    let hardware = CameraHardware()
+    let video = VideoCameraProxy()
+    var started = 0
+    var finished = 0
+    var overlapped = false
+    let (saving, finishSaving) = AsyncStream<Void>.makeStream()
+    defer { finishSaving.finish() }
+    video.update(.init(
+      deliver: { _ in
+        started += 1
+        if started == 1 {
+          var save = saving.makeAsyncIterator()
+          _ = await save.next()
+        } else if finished == 0 {
+          overlapped = true
+        }
+        finished += 1
+      },
+      failure: { Issue.record("Recording failed: \($0)") }
+    ))
+
+    // The view restarts the session when the microphone setting changes.
+    for clip in 1...2 {
+      let run = Task {
+        await video.run(
+          source: .simulated(.init()), simulationHardware: hardware, microphoneEnabled: false)
+      }
+      defer { run.cancel() }
+      // The earlier run leaves its running status behind until this one begins.
+      while clip == 2, video.status == .available(.running) { await Task.yield() }
+      try await wait { video.status == .available(.running) }
+      video.startRecording()
+      try await Task.sleep(for: .milliseconds(500))
+      video.stopRecording()
+      try await wait { video.recordingState == .idle }
+      if clip == 1 {
+        try await wait { started == 1 }
+        run.cancel()
+      } else {
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(started == 1)
+        finishSaving.finish()
+        try await wait { finished == 2 }
+      }
+    }
+    #expect(!overlapped)
+  }
+
   @Test func consecutiveTouchesAndHandoffCanFinishWhileSavingTheFirstMovie() async throws {
     let hardware = CameraHardware()
     let video = VideoCameraProxy()
