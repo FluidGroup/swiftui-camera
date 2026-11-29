@@ -135,6 +135,7 @@ public final class VideoCameraProxy {
   private var commands: AsyncStream<VideoCommand>.Continuation?
   private var currentRun: UUID?
   private var request: CameraRequest?
+  private let makeRecorder: @CaptureActor (Bool, PreviewFrames) -> CameraRecorder
   private let options = Mutex(VideoOptions())
   /// Outlives a run, so a clip finished before a microphone change is delivered first.
   @ObservationIgnored private var delivery: Task<Void, Never>?
@@ -143,7 +144,11 @@ public final class VideoCameraProxy {
     self.options.withLock { $0 = options }
   }
 
-  init() {}
+  init(
+    makeRecorder: @escaping @CaptureActor (Bool, PreviewFrames) -> CameraRecorder = CameraRecorder.init(simulated:frames:)
+  ) {
+    self.makeRecorder = makeRecorder
+  }
 
   public func startRecording() { begin(.control) }
   public func stopRecording() { end(.control) }
@@ -207,10 +212,10 @@ public final class VideoCameraProxy {
     let (stream, input) = AsyncStream<VideoCommand>.makeStream()
     let (events, sink) = AsyncStream<VideoEvent>.makeStream()
     commands = input
-    let engine = Task { @CaptureActor [frames, includesAudio, self] in
+    let engine = Task { @CaptureActor [frames, includesAudio, makeRecorder, self] in
       let engine = VideoEngine(
         hardware: simulated ? simulationHardware : .shared, simulated: simulated,
-        includesAudio: includesAudio, frames: frames,
+        includesAudio: includesAudio, makeRecorder: { makeRecorder(simulated, frames) },
         events: sink, commands: input,
         audioDidEnd: {
           let release = self.options.withLock { $0.audioDidEnd }

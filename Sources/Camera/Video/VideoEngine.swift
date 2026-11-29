@@ -30,7 +30,7 @@ final class VideoEngine: CameraHardwareClient {
   private let simulated: Bool
   private let includesAudio: Bool
   private var minimumDuration: TimeInterval = 0
-  private let frames: PreviewFrames
+  private let makeRecorder: @CaptureActor () -> CameraRecorder
   private let events: AsyncStream<VideoEvent>.Continuation
   private let commands: AsyncStream<VideoCommand>.Continuation
   private let audioDidEnd: @Sendable () -> Void
@@ -43,13 +43,14 @@ final class VideoEngine: CameraHardwareClient {
 
   init(
     hardware: CameraHardware, simulated: Bool, includesAudio: Bool,
-    frames: PreviewFrames, events: AsyncStream<VideoEvent>.Continuation,
+    makeRecorder: @escaping @CaptureActor () -> CameraRecorder,
+    events: AsyncStream<VideoEvent>.Continuation,
     commands: AsyncStream<VideoCommand>.Continuation, audioDidEnd: @escaping @Sendable () -> Void
   ) {
     self.hardware = hardware
     self.simulated = simulated
     self.includesAudio = includesAudio
-    self.frames = frames
+    self.makeRecorder = makeRecorder
     self.events = events
     self.commands = commands
     self.audioDidEnd = audioDidEnd
@@ -102,7 +103,7 @@ final class VideoEngine: CameraHardwareClient {
   }
 
   func startHardware() -> Bool {
-    let recorder = CameraRecorder(simulated: simulated, frames: frames)
+    let recorder = makeRecorder()
     do {
       CapturedFileStore.sweepOrphans()
       profile = try recorder.configure(includesAudio: includesAudio)

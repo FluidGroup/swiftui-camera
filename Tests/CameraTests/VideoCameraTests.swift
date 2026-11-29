@@ -1,6 +1,5 @@
 import AVFoundation
 import SwiftUI
-import Synchronization
 import Testing
 
 @testable import Camera
@@ -65,7 +64,8 @@ struct VideoCameraTests {
 
   @Test func handoffDeliversOneSilentMovieAndRestoresThePhotoCamera() async throws {
     let hardware = CameraHardware()
-    let video = VideoCameraProxy()
+    let recording = RecorderProbe()
+    let video = VideoCameraProxy(makeRecorder: recording.makeRecorder)
     var movies: [Video] = []
     let videoRun = Task {
       await video.run(
@@ -85,7 +85,7 @@ struct VideoCameraTests {
     try await wait { video.recordingState == .idle }
     #expect(movies.isEmpty)
     video.startRecording()
-    try await Task.sleep(for: .seconds(1.2))
+    try await wait { await recording.duration >= 0.5 }
 
     // A render during the hold changes the recipient. This clip keeps the
     // duration policy from touch-down.
@@ -118,7 +118,8 @@ struct VideoCameraTests {
 
   @Test func aClipFromANewConfigurationWaitsForTheEarlierClipToBeDelivered() async throws {
     let hardware = CameraHardware()
-    let video = VideoCameraProxy()
+    let recording = RecorderProbe()
+    let video = VideoCameraProxy(makeRecorder: recording.makeRecorder)
     var started = 0
     var finished = 0
     var overlapped = false
@@ -146,7 +147,7 @@ struct VideoCameraTests {
       defer { run.cancel() }
       try await wait { video.status == .available(.running) }
       video.startRecording()
-      try await waitForVideoFrames(from: video)
+      try await wait { await recording.duration > 0 }
       video.stopRecording()
       try await wait { video.recordingState == .idle && started > 0 }
       run.cancel()
@@ -160,7 +161,8 @@ struct VideoCameraTests {
 
   @Test func consecutiveTouchesAndHandoffCanFinishWhileSavingTheFirstMovie() async throws {
     let hardware = CameraHardware()
-    let video = VideoCameraProxy()
+    let recording = RecorderProbe()
+    let video = VideoCameraProxy(makeRecorder: recording.makeRecorder)
     var movies: [Video] = []
     let (saving, finishSaving) = AsyncStream<Void>.makeStream()
     defer { finishSaving.finish() }
@@ -187,7 +189,7 @@ struct VideoCameraTests {
         Issue.record("Touch \(clip) did not start a recording")
         return
       }
-      try await waitForVideoFrames(from: video)
+      try await wait { await recording.duration > 0 }
       video.end(.touch)
       video.end(.touch)
       try await wait { video.recordingState == .idle }
@@ -221,7 +223,8 @@ struct VideoCameraTests {
     let (_, commands) = AsyncStream<VideoCommand>.makeStream()
     let engine = VideoEngine(
       hardware: CameraHardware(), simulated: false, includesAudio: false,
-      frames: PreviewFrames(), events: sink, commands: commands, audioDidEnd: {})
+      makeRecorder: { CameraRecorder(simulated: false, frames: PreviewFrames()) },
+      events: sink, commands: commands, audioDidEnd: {})
     #expect(!engine.startHardware())
     sink.finish()
     var status: CameraStatus?
@@ -232,19 +235,22 @@ struct VideoCameraTests {
   }
   #endif
 
-  private func waitForVideoFrames(from video: VideoCameraProxy) async throws {
-    // Each simulated frame goes to the preview and the movie writer on the same capture queue.
-    let count = Mutex(0)
-    let sink = PreviewSink { _ in count.withLock { $0 += 1 } }
-    sink.update(turning: .init(deviceID: nil, quarterTurns: 0), filter: nil)
-    video.frames.add(sink)
-    defer { video.frames.remove(sink) }
-    try await wait { count.withLock { $0 } >= 5 }
+  @CaptureActor
+  private final class RecorderProbe {
+    private var recorder: CameraRecorder?
+
+    var duration: TimeInterval { recorder?.recordedDuration ?? 0 }
+
+    func makeRecorder(simulated: Bool, frames: PreviewFrames) -> CameraRecorder {
+      let recorder = CameraRecorder(simulated: simulated, frames: frames)
+      self.recorder = recorder
+      return recorder
+    }
   }
 
-  private func wait(_ condition: () -> Bool) async throws {
+  private func wait(_ condition: () async -> Bool) async throws {
     let timeout = ContinuousClock.now + .seconds(8)
-    while !condition() {
+    while !(await condition()) {
       guard ContinuousClock.now < timeout else { throw Timeout() }
       try await Task.sleep(for: .milliseconds(10))
     }

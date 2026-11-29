@@ -94,6 +94,15 @@ final class CameraRecorder {
   /// The movie being written, from shutter press until release.
   private var activeRecording: MovieRecording?
 
+  /// The length that can be saved, once the writer accepts a video sample.
+  var recordedDuration: TimeInterval? {
+    guard let recording = activeRecording,
+      let start = recording.startTime,
+      let last = recording.lastVideoTime
+    else { return nil }
+    return (last - start).seconds
+  }
+
   /// Connects the camera, the microphone, and the sample outputs, preferring
   /// Apple Log 2, then Apple Log, and reports the encoding recordings use.
   ///
@@ -245,6 +254,7 @@ final class CameraRecorder {
   ///   the shutter was released too soon to keep a clip.
   func stopRecording(minimumDuration: TimeInterval) async throws -> CapturedFile? {
     guard let recording = activeRecording else { return nil }
+    let duration = recordedDuration
     activeRecording = nil
     if recording.droppedVideoFrames > 0 {
       logger.warning("The encoder dropped \(recording.droppedVideoFrames) video frames in this clip.")
@@ -257,11 +267,7 @@ final class CameraRecorder {
       throw recording.writer.error ?? CameraRecorderError.recordingFailed
     }
 
-    guard
-      let startTime = recording.startTime,
-      let lastVideoTime = recording.lastVideoTime,
-      (lastVideoTime - startTime).seconds >= minimumDuration
-    else {
+    guard let duration, duration >= minimumDuration else {
       // Cancelling deletes the partial file.
       recording.writer.cancelWriting()
       return nil
