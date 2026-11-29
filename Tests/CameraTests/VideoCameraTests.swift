@@ -145,7 +145,12 @@ struct VideoCameraTests {
       }
       defer { run.cancel() }
       // The earlier run leaves its running status behind until this one begins.
-      while clip == 2, video.status == .available(.running) { await Task.yield() }
+      // Yielding, rather than sleeping, observes the restart before it can reach running again.
+      let restart = ContinuousClock.now + .seconds(8)
+      while clip == 2, video.status == .available(.running) {
+        guard ContinuousClock.now < restart else { throw Timeout() }
+        await Task.yield()
+      }
       try await wait { video.status == .available(.running) }
       video.startRecording()
       try await Task.sleep(for: .milliseconds(500))
