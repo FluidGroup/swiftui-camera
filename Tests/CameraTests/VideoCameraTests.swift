@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import Synchronization
 import Testing
 
 @testable import Camera
@@ -137,35 +138,23 @@ struct VideoCameraTests {
       failure: { Issue.record("Recording failed: \($0)") }
     ))
 
-    // The view restarts the session when the microphone setting changes.
-    for clip in 1...2 {
+    for microphoneEnabled in [false, true] {
       let run = Task {
         await video.run(
-          source: .simulated(.init()), simulationHardware: hardware, microphoneEnabled: false)
+          source: .simulated(.init()), simulationHardware: hardware, microphoneEnabled: microphoneEnabled)
       }
       defer { run.cancel() }
-      // The earlier run leaves its running status behind until this one begins.
-      // Yielding, rather than sleeping, observes the restart before it can reach running again.
-      let restart = ContinuousClock.now + .seconds(8)
-      while clip == 2, video.status == .available(.running) {
-        guard ContinuousClock.now < restart else { throw Timeout() }
-        await Task.yield()
-      }
       try await wait { video.status == .available(.running) }
       video.startRecording()
-      try await Task.sleep(for: .milliseconds(500))
+      try await waitForVideoFrames(from: video)
       video.stopRecording()
-      try await wait { video.recordingState == .idle }
-      if clip == 1 {
-        try await wait { started == 1 }
-        run.cancel()
-      } else {
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(started == 1)
-        finishSaving.finish()
-        try await wait { finished == 2 }
-      }
+      try await wait { video.recordingState == .idle && started > 0 }
+      run.cancel()
+      try await wait { video.status == .available(.stopped) }
+      #expect(started == 1)
     }
+    finishSaving.finish()
+    try await wait { finished == 2 }
     #expect(!overlapped)
   }
 
@@ -198,7 +187,7 @@ struct VideoCameraTests {
         Issue.record("Touch \(clip) did not start a recording")
         return
       }
-      try await Task.sleep(for: .milliseconds(500))
+      try await waitForVideoFrames(from: video)
       video.end(.touch)
       video.end(.touch)
       try await wait { video.recordingState == .idle }
@@ -242,6 +231,16 @@ struct VideoCameraTests {
     #expect(status == .unavailable(.noCamera))
   }
   #endif
+
+  private func waitForVideoFrames(from video: VideoCameraProxy) async throws {
+    // Each simulated frame goes to the preview and the movie writer on the same capture queue.
+    let count = Mutex(0)
+    let sink = PreviewSink { _ in count.withLock { $0 += 1 } }
+    sink.update(turning: .init(deviceID: nil, quarterTurns: 0), filter: nil)
+    video.frames.add(sink)
+    defer { video.frames.remove(sink) }
+    try await wait { count.withLock { $0 } >= 5 }
+  }
 
   private func wait(_ condition: () -> Bool) async throws {
     let timeout = ContinuousClock.now + .seconds(8)
