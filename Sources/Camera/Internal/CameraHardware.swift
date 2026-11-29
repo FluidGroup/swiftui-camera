@@ -4,23 +4,25 @@ import Synchronization
 @MainActor
 final class CameraAppearance {
 
-  private var beganAt: ContinuousClock.Instant?
+  private var order: UInt64?
 
   func makeRequest() -> CameraRequest {
-    let time = beganAt ?? .now
-    beganAt = time
-    return CameraRequest(appearedAt: time)
+    let request = CameraRequest(appearanceOrder: order)
+    order = request.appearanceOrder
+    return request
   }
 
   func end() {
-    beganAt = nil
+    order = nil
   }
 
 }
 
 /// Each run can be cancelled independently while the capture queue drains another client's writer.
 final class CameraRequest: Sendable {
-  let appearedAt: ContinuousClock.Instant
+  // Two views can appear in the same clock tick while awaiting permission.
+  private static let appearanceCounter = Atomic<UInt64>(0)
+  let appearanceOrder: UInt64
   private struct State {
     var isCancelled = false
     var accepting = false
@@ -28,8 +30,8 @@ final class CameraRequest: Sendable {
   }
   private let state = Mutex(State())
 
-  init(appearedAt: ContinuousClock.Instant = .now) {
-    self.appearedAt = appearedAt
+  init(appearanceOrder: UInt64? = nil) {
+    self.appearanceOrder = appearanceOrder ?? Self.appearanceCounter.wrappingAdd(1, ordering: .relaxed).newValue
   }
 
   var isCancelled: Bool { state.withLock { $0.isCancelled } }
@@ -80,7 +82,7 @@ final class CameraHardware {
   func request(_ client: any CameraHardwareClient, _ request: CameraRequest = CameraRequest()) {
     guard !request.isCancelled, !requests.contains(where: { $0.client === client }) else { return }
     requests.append((client, request))
-    requests.sort { $0.request.appearedAt < $1.request.appearedAt }
+    requests.sort { $0.request.appearanceOrder < $1.request.appearanceOrder }
     reconcile()
     if owner?.request !== request, requests.contains(where: { $0.request === request }) {
       client.waitingForHardware()
