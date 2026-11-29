@@ -85,7 +85,7 @@ struct VideoCameraTests {
     try await wait { video.recordingState == .idle }
     #expect(movies.isEmpty)
     video.startRecording()
-    try await wait { await recording.duration >= 0.5 }
+    try await wait { try await recording.duration() >= 0.5 }
 
     // A render during the hold changes the recipient. This clip keeps the
     // duration policy from touch-down.
@@ -147,7 +147,7 @@ struct VideoCameraTests {
       defer { run.cancel() }
       try await wait { video.status == .available(.running) }
       video.startRecording()
-      try await wait { await recording.duration > 0 }
+      try await wait { try await recording.duration() > 0 }
       video.stopRecording()
       try await wait { video.recordingState == .idle && started > 0 }
       run.cancel()
@@ -189,7 +189,7 @@ struct VideoCameraTests {
         Issue.record("Touch \(clip) did not start a recording")
         return
       }
-      try await wait { await recording.duration > 0 }
+      try await wait { try await recording.duration() > 0 }
       video.end(.touch)
       video.end(.touch)
       try await wait { video.recordingState == .idle }
@@ -239,7 +239,7 @@ struct VideoCameraTests {
   private final class RecorderProbe {
     private var recorder: CameraRecorder?
 
-    var duration: TimeInterval { recorder?.recordedDuration ?? 0 }
+    func duration() throws -> TimeInterval { try recorder?.recordedDuration() ?? 0 }
 
     func makeRecorder(simulated: Bool, frames: PreviewFrames) -> CameraRecorder {
       let recorder = CameraRecorder(simulated: simulated, frames: frames)
@@ -248,9 +248,9 @@ struct VideoCameraTests {
     }
   }
 
-  private func wait(_ condition: () async -> Bool) async throws {
+  private func wait(_ condition: () async throws -> Bool) async throws {
     let timeout = ContinuousClock.now + .seconds(8)
-    while !(await condition()) {
+    while !(try await condition()) {
       guard ContinuousClock.now < timeout else { throw Timeout() }
       try await Task.sleep(for: .milliseconds(10))
     }

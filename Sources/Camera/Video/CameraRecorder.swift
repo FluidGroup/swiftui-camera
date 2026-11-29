@@ -94,13 +94,9 @@ final class CameraRecorder {
   /// The movie being written, from shutter press until release.
   private var activeRecording: MovieRecording?
 
-  /// The length that can be saved, once the writer accepts a video sample.
-  var recordedDuration: TimeInterval? {
-    guard let recording = activeRecording,
-      let start = recording.startTime,
-      let last = recording.lastVideoTime
-    else { return nil }
-    return (last - start).seconds
+  /// The length that can be saved, or the writer's error if it stopped accepting samples.
+  func recordedDuration() throws -> TimeInterval? {
+    try duration(of: activeRecording)
   }
 
   /// Connects the camera, the microphone, and the sample outputs, preferring
@@ -254,20 +250,12 @@ final class CameraRecorder {
   ///   the shutter was released too soon to keep a clip.
   func stopRecording(minimumDuration: TimeInterval) async throws -> CapturedFile? {
     guard let recording = activeRecording else { return nil }
-    let duration = recordedDuration
     activeRecording = nil
     if recording.droppedVideoFrames > 0 {
       logger.warning("The encoder dropped \(recording.droppedVideoFrames) video frames in this clip.")
     }
 
-    guard recording.writer.status == .writing else {
-      logger.error(
-        "The recording failed while writing: \(String(describing: recording.writer.error), privacy: .public)"
-      )
-      throw recording.writer.error ?? CameraRecorderError.recordingFailed
-    }
-
-    guard let duration, duration >= minimumDuration else {
+    guard let duration = try duration(of: recording), duration >= minimumDuration else {
       // Cancelling deletes the partial file.
       recording.writer.cancelWriting()
       return nil
@@ -328,6 +316,17 @@ final class CameraRecorder {
   }
 
   // MARK: - Private
+
+  private func duration(of recording: MovieRecording?) throws -> TimeInterval? {
+    guard let recording else { return nil }
+    guard recording.writer.status == .writing else {
+      let error = recording.writer.error ?? CameraRecorderError.recordingFailed
+      logger.error("The recording failed while writing: \(String(describing: error), privacy: .public)")
+      throw error
+    }
+    guard let start = recording.startTime, let last = recording.lastVideoTime else { return nil }
+    return (last - start).seconds
+  }
 
   private var recordingSettings: MovieSettings {
     let dimensions = videoDevice?.activeFormat.formatDescription.dimensions ?? Self.simulationSize
