@@ -1,4 +1,5 @@
 import AVFoundation
+import QuartzCore
 import SwiftUI
 import Testing
 
@@ -6,6 +7,55 @@ import Testing
 
 @MainActor
 struct VideoCameraTests {
+  @Test func previewReceivesFramesBeforeAndDuringRecording() async throws {
+    let hardware = CameraHardware()
+    let video = VideoCameraProxy()
+    let layer = CALayer()
+    #expect(video.makePreviewOutput(for: layer) == nil)
+    var movies: [Video] = []
+    video.update(.init(deliver: { movies.append($0) }))
+    let run = Task {
+      await video.run(source: .simulated(.init()), simulationHardware: hardware, microphoneEnabled: false)
+    }
+    defer { run.cancel() }
+    try await wait { video.status == .available(.running) }
+    let output = try #require(video.makePreviewOutput(for: layer))
+    var first: VideoPreviewFrame?
+    try await wait {
+      first = output.takeLatestFrame()
+      return first != nil
+    }
+    let frame = try #require(first)
+    #expect(frame.orientation == .up)
+    #expect(frame.presentationTime.isNumeric)
+    video.startRecording()
+    try await wait {
+      guard let next = output.takeLatestFrame() else { return false }
+      return next.presentationTime.seconds - frame.presentationTime.seconds > 0.6
+    }
+    video.stopRecording()
+    try await wait { movies.count == 1 }
+    #expect(movies[0].profile == .standard)
+  }
+
+  @Test func eachPreviewConsumesOnlyItsNewestUnreadSample() throws {
+    let frames = VideoPreviewFrames()
+    var pool = PixelBufferPool()
+    let allocated = pool.buffer(width: 16, height: 16)
+    let buffer = try #require(allocated)
+    let first = frames.subscribe()
+    let second = frames.subscribe()
+    frames.offer(buffer, at: .zero)
+    #expect(frames.take(first)?.time == .zero)
+    #expect(frames.take(first) == nil)
+    frames.unsubscribe(first)
+    let time = CMTime(value: 1, timescale: 30)
+    frames.offer(buffer, at: time)
+    #expect(frames.take(first) == nil)
+    #expect(frames.take(second)?.time == time)
+    #expect(frames.take(second) == nil)
+  }
+
   @Test func stoppingSynchronouslyDuringTouchDownReleasesTheCamera() async throws {
     let hardware = CameraHardware()
     let video = VideoCameraProxy()

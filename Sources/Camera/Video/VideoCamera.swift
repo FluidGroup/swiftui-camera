@@ -128,6 +128,7 @@ public final class VideoCameraProxy {
   /// Whether this configuration connected a microphone (permission may be denied).
   public private(set) var microphoneEnabled = false
   private(set) var preview: VideoPreviewSource?
+  private(set) var previewFrames: VideoPreviewFrames?
   let frames = PreviewFrames()
 
   enum Press { case control, touch, hardware }
@@ -197,6 +198,7 @@ public final class VideoCameraProxy {
     recordingState = .idle
     microphoneEnabled = false
     preview = nil
+    previewFrames = nil
     let simulated = !BackendKind.select(source).needsAuthorization
     var includesAudio = false
     if !simulated {
@@ -245,10 +247,14 @@ public final class VideoCameraProxy {
           failure?(message)
         case .status(let value) where currentRun == id:
           status = value
-          if value != .available(.running) { preview = nil }
-        case .ready(let value, let enabled, let source) where currentRun == id:
+          if value != .available(.running) {
+            preview = nil
+            previewFrames = nil
+          }
+        case .ready(let value, let enabled, let source, let readers) where currentRun == id:
           profile = value
           microphoneEnabled = enabled
+          previewFrames = readers
           preview = source
           status = .available(.running)
         case .finishing where currentRun == id:
