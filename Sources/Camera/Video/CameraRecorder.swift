@@ -70,6 +70,7 @@ final class CameraRecorder {
   private(set) var videoDevice: AVCaptureDevice?
   private let simulated: Bool
   let frames: PreviewFrames
+  let previewFrames = VideoPreviewFrames()
   private var simulationTask: Task<Void, Never>?
   private var simulationPool = PixelBufferPool()
 
@@ -186,6 +187,8 @@ final class CameraRecorder {
     else { return }
     TestPattern.draw(into: buffer, phase: TestPattern.phase())
     frames.deliver(PreviewFrame(pixelBuffer: buffer, deviceID: nil, isMirrored: false))
+    let time = CMClockGetTime(CMClockGetHostTimeClock())
+    previewFrames.offer(buffer, at: time)
     guard activeRecording != nil else { return }
     var format: CMVideoFormatDescription?
     CMVideoFormatDescriptionCreateForImageBuffer(
@@ -193,7 +196,7 @@ final class CameraRecorder {
     guard let format else { return }
     var timing = CMSampleTimingInfo(
       duration: CMTime(value: 1, timescale: 30),
-      presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+      presentationTimeStamp: time, decodeTimeStamp: .invalid)
     var sample: CMSampleBuffer?
     CMSampleBufferCreateReadyWithImageBuffer(
       allocator: nil, imageBuffer: buffer, formatDescription: format, sampleTiming: &timing,
@@ -275,12 +278,13 @@ final class CameraRecorder {
   ///
   /// Runs synchronously on the session queue that also executes this actor.
   fileprivate func append(_ sampleBuffer: CMSampleBuffer, from output: AVCaptureOutput) {
-    #if os(macOS)
-      if !simulated, output === videoDataOutput, let buffer = sampleBuffer.imageBuffer {
+    if !simulated, output === videoDataOutput, let buffer = sampleBuffer.imageBuffer {
+      previewFrames.offer(buffer, at: sampleBuffer.presentationTimeStamp)
+      #if os(macOS)
         frames.deliver(
           PreviewFrame(pixelBuffer: buffer, deviceID: videoDevice?.uniqueID, isMirrored: false))
-      }
-    #endif
+      #endif
+    }
     guard var recording = activeRecording, recording.writer.status == .writing else {
       return
     }

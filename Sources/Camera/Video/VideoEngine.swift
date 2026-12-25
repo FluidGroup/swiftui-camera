@@ -18,7 +18,7 @@ enum VideoCommand: Sendable {
 
 enum VideoEvent: Sendable {
   case status(CameraStatus)
-  case ready(VideoRecordingProfile, microphoneEnabled: Bool, VideoPreviewSource?)
+  case ready(VideoRecordingProfile, microphoneEnabled: Bool, VideoPreviewSource?, VideoPreviewFrames)
   case finishing
   case finished(Video?)
   case failure(String)
@@ -128,7 +128,7 @@ final class VideoEngine: CameraHardwareClient {
     let preview = recorder.videoDevice.map {
       VideoPreviewSource(session: recorder.session, device: $0)
     }
-    events.yield(.ready(profile, microphoneEnabled: recorder.hasAudio, preview))
+    events.yield(.ready(profile, microphoneEnabled: recorder.hasAudio, preview, recorder.previewFrames))
   }
 
   func stopHardware(waiting: Bool) {

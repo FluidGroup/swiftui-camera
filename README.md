@@ -67,6 +67,13 @@ To capture sound, supply `NSMicrophoneUsageDescription` and set `microphoneEnabl
 `true`. Denied access produces silent movies. Changes take effect between clips.
 Use `onMicrophoneRelease` if the host needs to restore a playback category.
 
+For a custom video preview, call `camera.makePreviewOutput(for: displayLayer)` when the
+camera becomes available and running. On each display tick, call `takeLatestFrame()`.
+It returns a new read-only sensor buffer with its presentation time and display orientation,
+or nil. Rendering stays off the capture queue. Unread frames are replaced, and the movie
+writer receives the original samples. Release the output when leaving the running state
+and create a new one for the next configuration.
+
 Photo and video views share the camera. A view waiting for another in-app capture receives
 `.available(.interrupted(.inUseByAnotherCamera))`. Closing the top camera lets the preceding
 visible camera resume once its hardware is free.
